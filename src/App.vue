@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import HelloWorld from './components/HelloWorld.vue'
 </script>
 
 <template>
-  <HelloWorld />
+  <main class="container mx-auto p-4">
+    <h1>hello</h1>
+  </main>
 </template>
