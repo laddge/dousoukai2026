@@ -1,0 +1,213 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type Matter from 'matter-js'
+import { zaseki } from '../zaseki'
+import {
+  CX, CY, FLAP_HEAD_R, FLAP_LEN, FLAP_TANGENT, H, PEG_R, PIVOT, R, RouletteSpinner, W,
+} from '../utils/rouletteSim'
+
+const props = withDefaults(defineProps<{
+  items?: string[]
+}>(), {
+  items: () => [...zaseki.seats.keys()].map((i) => String(i + 1)),
+})
+
+const emit = defineEmits<{
+  result: [index: number, item: string]
+}>()
+
+const COLORS = {
+  ink: 'currentColor', // 外周・中心・針の縁と軸
+  label: 'currentColor',
+  divider: '#fff',
+  peg: '#fff',
+  flapper: '#509bea',
+}
+
+// 止める結果の指定を取ってくる場所。中身は "0x05" のような数値の文字列で、
+// 1 始まりの番号（items[値 - 1] で止まる）、0 や範囲外ならランダム。
+// 同じ URL に PUT すると値を書き込める。指定は1回きりにするため、読んだら 0 に戻す
+const TARGET_URL = 'https://reg.laddge.net/memory/0x3535'
+const TARGET_TIMEOUT_MS = 1500 // 取れなかったらランダムにする
+
+/** 指定を読んで 0 に戻す。読めなかったら 0（ランダム）を返す */
+async function takeTarget() {
+  let value: number
+  try {
+    const res = await fetch(TARGET_URL, { cache: 'no-store', signal: AbortSignal.timeout(TARGET_TIMEOUT_MS) })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    value = Number((await res.text()).trim()) // "0x05" も "5" も読める
+  } catch (e) {
+    console.warn('結果の指定を取得できなかったのでランダムにします', e)
+    return 0
+  }
+  if (value !== 0) clearTarget() // 回すのは待たせない
+  return Number.isInteger(value) ? value : 0
+}
+
+async function clearTarget() {
+  try {
+    const res = await fetch(TARGET_URL, { method: 'PUT', headers: { 'Content-Type': 'text/plain' }, body: '0x00' })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  } catch (e) {
+    console.warn('結果の指定を 0 に戻せませんでした', e)
+  }
+}
+
+const canvas = ref<HTMLCanvasElement>()
+const spinning = ref(false)
+const result = ref<number | null>(null)
+
+let spinner: RouletteSpinner
+let raf = 0
+
+/**
+ * ルーレットを回す。to に 1 始まりの番号を渡すと items[to - 1] で止まり、0 や範囲外ならランダム。
+ * 省略時は TARGET_URL から取ってきた値を使い、0 に戻す（取ってくる間にもう加速を始めている）。
+ */
+async function spin(to?: number) {
+  if (spinner.spinning) return
+  result.value = null
+  spinning.value = true
+  const s = spinner
+  s.spin()
+  const value = to ?? await takeTarget()
+  if (s !== spinner) return // 取ってくる間に items が変わって作り直された
+  const n = props.items.length
+  s.setTarget(value >= 1 && value <= n ? value - 1 : Math.floor(Math.random() * n))
+}
+
+function tick() {
+  if (spinner.frame()) {
+    const idx = spinner.sim.index()
+    spinning.value = false
+    result.value = idx
+    emit('result', idx, props.items[idx])
+  }
+  draw()
+  raf = requestAnimationFrame(tick)
+}
+
+function reset() {
+  cancelAnimationFrame(raf)
+  spinner?.destroy()
+  spinner = new RouletteSpinner(props.items.length)
+  spinning.value = false
+  result.value = null
+  raf = requestAnimationFrame(tick)
+}
+
+// ---- 描画 ----------------------------------------------------------------
+
+function draw() {
+  const el = canvas.value
+  const ctx = el?.getContext('2d')
+  if (!el || !ctx) return
+  const dpr = window.devicePixelRatio || 1
+  if (el.width !== W * dpr) {
+    el.width = W * dpr
+    el.height = H * dpr
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, W, H)
+
+  const { sim } = spinner
+  drawSectors(ctx, sim.wheel.angle, sim.step, spinning.value ? sim.index() : result.value)
+  drawPegs(ctx, sim.wheel.parts.slice(1)) // parts[0] は複合ボディ自身
+  drawFlapper(ctx, sim.flapper.angle)
+}
+
+function drawSectors(ctx: CanvasRenderingContext2D, angle: number, step: number, active: number | null) {
+  const n = props.items.length
+  const base = angle - Math.PI / 2 // セクター 0 は真上から始まる
+  const fontSize = Math.max(9, Math.min(22, R * step * 0.55))
+
+  for (let i = 0; i < n; i++) {
+    const a0 = base + i * step
+    ctx.beginPath()
+    ctx.moveTo(CX, CY)
+    ctx.arc(CX, CY, R, a0, a0 + step)
+    ctx.closePath()
+    // 彩度・明度は固定して色相だけ回す（針が指しているセクターだけ明るくする）
+    ctx.fillStyle = `hsl(${(i * 360) / n} 85% ${i === active ? 75 : 60}%)`
+    ctx.fill()
+    ctx.strokeStyle = COLORS.divider
+    ctx.lineWidth = 1
+    ctx.stroke()
+
+    ctx.save()
+    ctx.translate(CX, CY)
+    ctx.rotate(a0 + step / 2)
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = COLORS.label
+    ctx.font = `bold ${fontSize}px ui-monospace, monospace`
+    ctx.fillText(props.items[i], R - 18, 0)
+    ctx.restore()
+  }
+
+  // 外周と中心
+  ctx.beginPath()
+  ctx.arc(CX, CY, R, 0, Math.PI * 2)
+  ctx.lineWidth = 6
+  ctx.strokeStyle = COLORS.ink
+  ctx.stroke()
+  ctx.beginPath()
+  ctx.arc(CX, CY, 28, 0, Math.PI * 2)
+  ctx.fillStyle = COLORS.ink
+  ctx.fill()
+}
+
+function drawPegs(ctx: CanvasRenderingContext2D, pegs: Matter.Body[]) {
+  ctx.fillStyle = COLORS.peg
+  for (const p of pegs) {
+    ctx.beginPath()
+    ctx.arc(p.position.x, p.position.y, PEG_R, 0, Math.PI * 2)
+    ctx.fill()
+  }
+}
+
+// 当たり判定は多角形だが、描画は円弧で滑らかに描く
+function drawFlapper(ctx: CanvasRenderingContext2D, angle: number) {
+  ctx.save()
+  ctx.translate(PIVOT.x, PIVOT.y)
+  ctx.rotate(angle)
+  ctx.beginPath()
+  ctx.moveTo(0, FLAP_LEN)
+  ctx.arc(0, 0, FLAP_HEAD_R, Math.PI / 2 - FLAP_TANGENT, Math.PI / 2 + FLAP_TANGENT, true)
+  ctx.closePath()
+  ctx.fillStyle = COLORS.flapper
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.strokeStyle = COLORS.ink
+  ctx.stroke()
+  ctx.restore()
+
+  // 軸
+  ctx.beginPath()
+  ctx.arc(PIVOT.x, PIVOT.y, 4, 0, Math.PI * 2)
+  ctx.fillStyle = COLORS.ink
+  ctx.fill()
+}
+
+defineExpose({ spin })
+
+onMounted(reset)
+onBeforeUnmount(() => {
+  cancelAnimationFrame(raf)
+  spinner.destroy()
+})
+watch(() => props.items, reset)
+</script>
+
+<template>
+  <div class="flex flex-col items-center gap-4">
+    <canvas ref="canvas" class="w-full max-w-[500px] aspect-[500/540]" />
+    <div class="flex items-center gap-4">
+      <button type="button" class="btn preset-filled" :disabled="spinning" @click="spin()">回す</button>
+      <span class="text-2xl font-bold font-mono min-w-16">
+        {{ result !== null ? items[result] : spinning ? '…' : '' }}
+      </span>
+    </div>
+  </div>
+</template>
