@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type Matter from 'matter-js'
+import confetti from 'canvas-confetti'
 import { zaseki } from '../zaseki'
 import {
   CX, CY, FLAP_HEAD_R, FLAP_LEN, FLAP_TANGENT, H, PEG_R, PIVOT, R, RouletteSpinner, W, wrap,
@@ -87,6 +88,7 @@ function tick() {
     spinning.value = false
     result.value = idx
     emit('result', idx, props.items[idx])
+    confetti({ particleCount: 300, spread: 160, startVelocity: 80, origin: { y: 1 } })
   }
   draw()
   raf = requestAnimationFrame(tick)
