@@ -18,7 +18,6 @@ const emit = defineEmits<{
 
 const COLORS = {
   ink: 'currentColor', // 外周・中心・針の縁と軸
-  label: 'currentColor',
   divider: '#fff',
   peg: '#fff',
   flapper: '#509bea',
@@ -103,18 +102,32 @@ function draw() {
   const el = canvas.value
   const ctx = el?.getContext('2d')
   if (!el || !ctx) return
-  const dpr = window.devicePixelRatio || 1
-  if (el.width !== W * dpr) {
-    el.width = W * dpr
-    el.height = H * dpr
+  // 表示サイズに合わせた解像度で描く（座標系は W×H のまま）
+  const width = Math.round(el.clientWidth * (window.devicePixelRatio || 1))
+  if (width === 0) return // 非表示
+  const scale = width / W
+  if (el.width !== width) {
+    el.width = width
+    el.height = Math.round(H * scale)
   }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.setTransform(scale, 0, 0, scale, 0, 0)
   ctx.clearRect(0, 0, W, H)
 
   const { sim } = spinner
   drawSectors(ctx, sim.wheel.angle, sim.step, spinning.value ? sim.index() : result.value)
   drawPegs(ctx, sim.wheel.parts.slice(1)) // parts[0] は複合ボディ自身
   drawFlapper(ctx, sim.flapper.angle)
+}
+
+/** hsl の背景に対して、WCAG のコントラスト比が高くなる方の文字色（黒か白）を返す。s と l は 0〜1 */
+function labelColor(h: number, s: number, l: number) {
+  const channel = (n: number) => {
+    const k = (n + h / 30) % 12
+    const c = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1))
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  }
+  const luminance = 0.2126 * channel(0) + 0.7152 * channel(8) + 0.0722 * channel(4)
+  return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? '#000' : '#fff'
 }
 
 function drawSectors(ctx: CanvasRenderingContext2D, angle: number, step: number, active: number | null) {
@@ -129,7 +142,10 @@ function drawSectors(ctx: CanvasRenderingContext2D, angle: number, step: number,
     ctx.arc(CX, CY, R, a0, a0 + step)
     ctx.closePath()
     // 彩度・明度は固定して色相だけ回す（針が指しているセクターだけ明るくする）
-    ctx.fillStyle = `hsl(${(i * 360) / n} 85% ${i === active ? 75 : 60}%)`
+    const hue = (i * 360) / n
+    const sat = 0.85
+    const light = i === active ? 0.75 : 0.6
+    ctx.fillStyle = `hsl(${hue} ${sat * 100}% ${light * 100}%)`
     ctx.fill()
     ctx.strokeStyle = COLORS.divider
     ctx.lineWidth = 1
@@ -140,7 +156,7 @@ function drawSectors(ctx: CanvasRenderingContext2D, angle: number, step: number,
     ctx.rotate(a0 + step / 2)
     ctx.textAlign = 'right'
     ctx.textBaseline = 'middle'
-    ctx.fillStyle = COLORS.label
+    ctx.fillStyle = labelColor(hue, sat, light)
     ctx.font = `bold ${fontSize}px ui-monospace, monospace`
     ctx.fillText(props.items[i], R - 18, 0)
     ctx.restore()
@@ -201,13 +217,12 @@ watch(() => props.items, reset)
 </script>
 
 <template>
-  <div class="flex flex-col items-center gap-4">
-    <canvas ref="canvas" class="w-full max-w-[500px] aspect-[500/540]" />
-    <div class="flex items-center gap-4">
-      <button type="button" class="btn preset-filled" :disabled="spinning" @click="spin()">回す</button>
-      <span class="text-2xl font-bold font-mono min-w-16">
-        {{ result !== null ? items[result] : spinning ? '…' : '' }}
-      </span>
+  <div class="w-full min-w-0 flex flex-col items-center gap-4">
+    <canvas ref="canvas" class="w-full max-w-2xl aspect-[500/540]" />
+    <!-- 結果が空のときも高さを確保して、ボタンの位置が動かないようにする -->
+    <div class="text-7xl leading-none font-bold font-mono text-center min-h-[1em]">
+      {{ result !== null ? items[result] : spinning ? '…' : '' }}
     </div>
+    <button type="button" class="btn btn-2xl preset-filled cursor-pointer" :disabled="spinning" @click="spin()">回す</button>
   </div>
 </template>
