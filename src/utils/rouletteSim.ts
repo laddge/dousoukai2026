@@ -49,13 +49,18 @@ const MIN_RELEASE = 1 * CRUISE_SUBS_PER_SEC // 一定速度で回す最短時間
 const CRUISE_PER_SUB = CRUISE_SPEED / SUBSTEPS // 1サブステップで進む角度（およそ）
 const RELEASE_RANGE = Math.ceil(TAU / CRUISE_PER_SUB)
 
+// ---- 手で触る（回していないとき） ------------------------------------------
+
+const DRAG_FOLLOW = 0.4 // 1フレームでポインターとのずれをどれだけ詰めるか
+const DRAG_MAX_SPEED = CRUISE_SPEED // これより速いとピンが針をすり抜けるので、遅れて追いかけさせる
+
 // 加速カーブ（ゆっくり動き出して、なめらかに一定速度につなぐ）
 function easeInOut(t: number) {
   return t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2
 }
 
 // 角度差を (-π, π] に正規化
-function wrap(a: number) {
+export function wrap(a: number) {
   a %= TAU
   if (a > Math.PI) a -= TAU
   if (a <= -Math.PI) a += TAU
@@ -90,7 +95,7 @@ function flapPoint(local: Matter.Vector, a: number) {
 
 /**
  * ルーレットの物理シミュレーション。
- * 同じ（セクター数, 開始角度, 手を離すタイミング）からは必ず同じ結果になるので、
+ * 同じ（セクター数, 開始角度, 開始角速度, 手を離すタイミング）からは必ず同じ結果になるので、
  * 画面に出さずに最後まで回して止まる位置を予測できる。
  */
 export class RouletteSim {
@@ -101,6 +106,8 @@ export class RouletteSim {
   readonly step: number // 1セクターの角度
 
   private _spinning = false
+  private dragTarget: number | null = null // 手で掴んでいる間の、ホイールの目標角度
+  private startSpeed = 0 // 加速し始めたときの角速度
   private accelFrames = 0 // 加速し始めてからのフレーム数
   private _cruiseSubs = 0 // 一定速度になってからのサブステップ数
   private releaseAt = Infinity // 一定速度になってからこのサブステップ数でモーターを切る
@@ -168,9 +175,12 @@ export class RouletteSim {
   /**
    * 加速したあと、一定速度で releaseAt サブステップ回してからモーターを切り、自然に減速させる。
    * 省略した場合は setRelease() するまで一定速度で回り続ける（モーター中の動きは releaseAt によらず同じ）。
+   * startSpeed は加速し始めの角速度（手で回した勢いが残っているとき用）。
    */
-  spin(releaseAt = Infinity) {
+  spin(releaseAt = Infinity, startSpeed = 0) {
     this._spinning = true
+    this.dragTarget = null
+    this.startSpeed = startSpeed
     this.accelFrames = 0
     this._cruiseSubs = 0
     this.releaseAt = releaseAt
@@ -185,6 +195,21 @@ export class RouletteSim {
     return true
   }
 
+  /** ホイールを手で掴む（回していないときだけ） */
+  grab() {
+    if (!this._spinning) this.dragTarget = this.wheel.angle
+  }
+
+  /** 掴んだまま delta ラジアン動かす */
+  drag(delta: number) {
+    if (this.dragTarget !== null) this.dragTarget += delta
+  }
+
+  /** 手を離す。そのときの勢いのまま自然に減速する */
+  drop() {
+    this.dragTarget = null
+  }
+
   /** 1フレーム（1/60秒）進める。回転が止まったフレームで true を返す */
   frame(): boolean {
     const { engine, wheel, flapper } = this
@@ -196,8 +221,11 @@ export class RouletteSim {
       if (this.driving) {
         // モーター：ピンが針に当たっても速度を保つ
         const t = accel ? (this.accelFrames + i / substeps) / ACCEL_FRAMES : 1
-        Body.setAngularVelocity(wheel, CRUISE_SPEED * easeInOut(t))
+        Body.setAngularVelocity(wheel, this.startSpeed + (CRUISE_SPEED - this.startSpeed) * easeInOut(t))
         if (!accel) this._cruiseSubs++
+      } else if (this.dragTarget !== null) {
+        const v = (this.dragTarget - wheel.angle) * DRAG_FOLLOW
+        Body.setAngularVelocity(wheel, Math.max(-DRAG_MAX_SPEED, Math.min(DRAG_MAX_SPEED, v)))
       }
       Engine.update(engine, FRAME_MS / substeps)
       // ホイールは中心に固定して回転だけさせる
@@ -213,7 +241,7 @@ export class RouletteSim {
 
   // このフレームの刻み数：1フレームでピン・針の先端が動く距離から決める
   private substeps() {
-    if (this.driving) return SUBSTEPS
+    if (this.driving || this.dragTarget !== null) return SUBSTEPS
     const move = Math.max(
       Math.abs(Body.getAngularVelocity(this.wheel)) * PEG_DIST,
       Math.abs(Body.getAngularVelocity(this.flapper)) * FLAP_LEN,
@@ -261,9 +289,9 @@ const lastRun = new Map<number, { release: number, rotation: number }>()
  * 画面に出さずに最後まで回し、止まったときの角度とセクターを返す。
  * 1フレーム進めるごとに yield するので、呼び出し側で少しずつ進められる。
  */
-function* simulate(n: number, angle: number, releaseAt: number) {
+function* simulate(n: number, angle: number, speed: number, releaseAt: number) {
   const sim = new RouletteSim(n, angle)
-  sim.spin(releaseAt)
+  sim.spin(releaseAt, speed)
   while (!sim.frame()) yield
   const res = { angle: sim.wheel.angle, index: sim.index() }
   sim.destroy()
@@ -272,7 +300,7 @@ function* simulate(n: number, angle: number, releaseAt: number) {
 }
 
 /**
- * 開始角度 angle から回して target のセクターで止まるよう、モーターを切るタイミング
+ * 開始角度 angle・開始角速度 speed から回して target のセクターで止まるよう、モーターを切るタイミング
  * （一定速度になってからのサブステップ数）を探す。min〜min+1回転ぶん の範囲で調整する。
  *
  * 切るタイミングを1サブステップ遅らせると、止まる角度もほぼ1サブステップぶん（一定速度での回転量）
@@ -281,7 +309,9 @@ function* simulate(n: number, angle: number, releaseAt: number) {
  *
  * シミュレーションを1フレーム進めるごとに yield し、最後に結果を return するジェネレーター。
  */
-export function* findRelease(n: number, angle: number, target: number, min = MIN_RELEASE): Generator<void, number> {
+export function* findRelease(
+  n: number, angle: number, speed: number, target: number, min = MIN_RELEASE,
+): Generator<void, number> {
   // 針は真上にあるので、止まる角度は -(target + 0.5) セクターを狙う
   const aim = -(target + 0.5) * (TAU / Math.max(n, 1))
   const fit = (r: number) => min + ((((r - min) % RELEASE_RANGE) + RELEASE_RANGE) % RELEASE_RANGE)
@@ -293,7 +323,7 @@ export function* findRelease(n: number, angle: number, target: number, min = MIN
   const tried = new Set<number>()
   for (let iter = 0; iter < 12; iter++) {
     tried.add(release)
-    const res = yield* simulate(n, angle, release)
+    const res = yield* simulate(n, angle, speed, release)
     if (res.index === target) return release
     const err = Math.abs(wrap(aim - res.angle))
     if (err < best.err) best = { release, err }
@@ -315,6 +345,7 @@ export class RouletteSpinner {
   private _sim: RouletteSim
   private search: { gen: Generator<void, number>, target: number } | null = null
   private startAngle = 0 // 今回の回転を始めた角度（探索もここから回す）
+  private startSpeed = 0 // そのときの角速度（手で回した勢いが残っていれば 0 でない）
   private targeted = false // 今回の回転で止めるセクターを決めたか
   private readonly searchBudgetMs: number // 探索に使う1フレームあたりの時間
 
@@ -346,9 +377,10 @@ export class RouletteSpinner {
     // 探索と同じ状態から回すため、今の角度でシミュレーションを作り直す
     const { n, wheel } = this._sim
     this.startAngle = wheel.angle
+    this.startSpeed = Matter.Body.getAngularVelocity(wheel)
     this._sim.destroy()
     this._sim = new RouletteSim(n, this.startAngle)
-    this._sim.spin() // 手を離すタイミングは探索が終わってから決める
+    this._sim.spin(Infinity, this.startSpeed) // 手を離すタイミングは探索が終わってから決める
     this.search = null
     this.targeted = false
     if (target !== undefined) this.setTarget(target)
@@ -358,7 +390,7 @@ export class RouletteSpinner {
   setTarget(target: number) {
     if (!this.spinning || this.targeted) return
     this.targeted = true
-    this.search = { gen: findRelease(this._sim.n, this.startAngle, target), target }
+    this.search = { gen: findRelease(this._sim.n, this.startAngle, this.startSpeed, target), target }
   }
 
   /** 1フレーム進める。止まったフレームで true を返す */
@@ -380,7 +412,7 @@ export class RouletteSpinner {
     } else {
       // 端末が遅くて探索が間に合わなかった：一定速度の区間を延ばして探し直す
       const min = this._sim.cruiseSubs + 2 * CRUISE_SUBS_PER_SEC
-      search.gen = findRelease(this._sim.n, this.startAngle, search.target, min)
+      search.gen = findRelease(this._sim.n, this.startAngle, this.startSpeed, search.target, min)
     }
   }
 }

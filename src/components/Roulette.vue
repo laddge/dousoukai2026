@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type Matter from 'matter-js'
 import { zaseki } from '../zaseki'
 import {
-  CX, CY, FLAP_HEAD_R, FLAP_LEN, FLAP_TANGENT, H, PEG_R, PIVOT, R, RouletteSpinner, W,
+  CX, CY, FLAP_HEAD_R, FLAP_LEN, FLAP_TANGENT, H, PEG_R, PIVOT, R, RouletteSpinner, W, wrap,
 } from '../utils/rouletteSim'
 
 const props = withDefaults(defineProps<{
@@ -15,6 +15,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   result: [index: number, item: string]
 }>()
+
+const HUB_R = 28 // 中心の円の半径
 
 const COLORS = {
   ink: 'currentColor', // 外周・中心・針の縁と軸
@@ -56,6 +58,8 @@ async function clearTarget() {
 const canvas = ref<HTMLCanvasElement>()
 const spinning = ref(false)
 const result = ref<number | null>(null)
+const hovering = ref(false) // マウスがホイールの上にあるか
+const dragging = ref(false) // ホイールを掴んでいるか
 
 let spinner: RouletteSpinner
 let raf = 0
@@ -68,6 +72,7 @@ async function spin(to?: number) {
   if (spinner.spinning) return
   result.value = null
   spinning.value = true
+  dragging.value = false
   const s = spinner
   s.spin()
   const value = to ?? await takeTarget()
@@ -92,8 +97,55 @@ function reset() {
   spinner?.destroy()
   spinner = new RouletteSpinner(props.items.length)
   spinning.value = false
+  dragging.value = false
   result.value = null
   raf = requestAnimationFrame(tick)
+}
+
+// ---- マウスや指で触る（回していないとき） --------------------------------------
+
+let pointerAngle = 0 // 直前のポインターの向き（中心から見た角度）
+
+/** ホイールの中心から見たポインターの向きと距離（canvas の座標系） */
+function locate(e: PointerEvent) {
+  const rect = canvas.value!.getBoundingClientRect()
+  const scale = W / rect.width
+  const x = (e.clientX - rect.left) * scale - CX
+  const y = (e.clientY - rect.top) * scale - CY
+  return { angle: Math.atan2(y, x), dist: Math.hypot(x, y) }
+}
+
+function onPointerDown(e: PointerEvent) {
+  if (!e.isPrimary || e.button !== 0 || spinning.value) return // 2本目以降の指は無視する
+  const { angle, dist } = locate(e)
+  if (dist > R) return
+  e.preventDefault()
+  canvas.value!.setPointerCapture(e.pointerId) // canvas の外に出ても掴み続ける
+  pointerAngle = angle
+  dragging.value = true
+  spinner.sim.grab()
+}
+
+// 指で掴んでいる間だけページのスクロールを止める（pointerdown のあとに呼ばれる）。
+// ホイールの外側や回転中は、canvas の上からでも普通にスクロールできる
+function onTouchStart(e: TouchEvent) {
+  if (dragging.value && e.cancelable) e.preventDefault()
+}
+
+function onPointerMove(e: PointerEvent) {
+  if (!e.isPrimary) return
+  const { angle, dist } = locate(e)
+  hovering.value = dist <= R
+  if (!dragging.value) return
+  // 中心のすぐ近くは少し動かすだけで向きが大きく変わるので、回さない
+  if (dist > HUB_R) spinner.sim.drag(wrap(angle - pointerAngle))
+  pointerAngle = angle
+}
+
+function onPointerUp(e: PointerEvent) {
+  if (!e.isPrimary || !dragging.value) return
+  dragging.value = false
+  spinner.sim.drop()
 }
 
 // ---- 描画 ----------------------------------------------------------------
@@ -169,7 +221,7 @@ function drawSectors(ctx: CanvasRenderingContext2D, angle: number, step: number,
   ctx.strokeStyle = COLORS.ink
   ctx.stroke()
   ctx.beginPath()
-  ctx.arc(CX, CY, 28, 0, Math.PI * 2)
+  ctx.arc(CX, CY, HUB_R, 0, Math.PI * 2)
   ctx.fillStyle = COLORS.ink
   ctx.fill()
 }
@@ -218,7 +270,17 @@ watch(() => props.items, reset)
 
 <template>
   <div class="w-full min-w-0 flex flex-col items-center gap-4">
-    <canvas ref="canvas" class="w-full max-w-2xl aspect-[500/540]" />
+    <canvas
+      ref="canvas"
+      class="w-full max-w-2xl aspect-[500/540]"
+      :class="spinning ? '' : dragging ? 'cursor-grabbing' : hovering ? 'cursor-grab' : ''"
+      @pointerdown="onPointerDown"
+      @touchstart="onTouchStart"
+      @pointermove="onPointerMove"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerUp"
+      @lostpointercapture="onPointerUp"
+    />
     <!-- 結果が空のときも高さを確保して、ボタンの位置が動かないようにする -->
     <div class="text-7xl leading-none font-bold font-mono text-center min-h-[1em]">
       {{ result !== null ? items[result] : spinning ? '…' : '' }}
