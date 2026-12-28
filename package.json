@@ -11,10 +11,13 @@
   "dependencies": {
     "@skeletonlabs/skeleton": "^5.0.7",
     "@tailwindcss/vite": "^4.3.5",
+    "@vueuse/core": "^15.1.0",
+    "@vueuse/router": "^15.1.0",
     "matter-js": "^0.20.0",
     "seedrandom": "^3.0.5",
     "tailwindcss": "^4.3.5",
-    "vue": "^3.5.48"
+    "vue": "^3.5.48",
+    "vue-router": "5"
   },
   "devDependencies": {
     "@types/matter-js": "^0.20.2",
