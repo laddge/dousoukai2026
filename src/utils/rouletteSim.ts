@@ -43,7 +43,7 @@ const MAX_FRAMES = 60 * 60 // 手を離してからの打ち切り（60秒）
 
 const CRUISE_SPEED = 0.25 // 一定速度（rad / フレーム。約 2.4 回転/秒）
 const ACCEL_FRAMES = 2 * 60 // 加速にかける時間（2秒）
-const CRUISE_SUBS_PER_SEC = 60 * SUBSTEPS
+export const CRUISE_SUBS_PER_SEC = 60 * SUBSTEPS
 const MIN_RELEASE = 1 * CRUISE_SUBS_PER_SEC // 一定速度で回す最短時間（1秒）
 // 一定速度の区間を1回転ぶん延ばせば、どのセクターにも合わせられる
 const CRUISE_PER_SUB = CRUISE_SPEED / SUBSTEPS // 1サブステップで進む角度（およそ）
@@ -285,14 +285,11 @@ export class RouletteSim {
 // 直近のシミュレーション結果（セクター数ごと）。次の探索の初期値に使う
 const lastRun = new Map<number, { release: number, rotation: number }>()
 
-/**
- * 画面に出さずに最後まで回し、止まったときの角度とセクターを返す。
- * 1フレーム進めるごとに yield するので、呼び出し側で少しずつ進められる。
- */
-function* simulate(n: number, angle: number, speed: number, releaseAt: number) {
+/** 画面に出さずに最後まで回し、止まったときの角度とセクターを返す */
+function simulate(n: number, angle: number, speed: number, releaseAt: number) {
   const sim = new RouletteSim(n, angle)
   sim.spin(releaseAt, speed)
-  while (!sim.frame()) yield
+  while (!sim.frame());
   const res = { angle: sim.wheel.angle, index: sim.index() }
   sim.destroy()
   lastRun.set(n, { release: releaseAt, rotation: res.angle - angle })
@@ -307,11 +304,11 @@ function* simulate(n: number, angle: number, speed: number, releaseAt: number) {
  * ずれるだけなので、「止まった角度のずれ ÷ 1サブステップの角度」だけずらせば合う。
  * 前回の結果から初期値を立てるので、たいていシミュレーション1〜2回で決まる。
  *
- * シミュレーションを1フレーム進めるごとに yield し、最後に結果を return するジェネレーター。
+ * 重い（シミュレーション1回で数百フレーム分を計算する）ので、ふだんは rouletteWorker.ts から呼ぶ。
  */
-export function* findRelease(
+export function findRelease(
   n: number, angle: number, speed: number, target: number, min = MIN_RELEASE,
-): Generator<void, number> {
+): number {
   // 針は真上にあるので、止まる角度は -(target + 0.5) セクターを狙う
   const aim = -(target + 0.5) * (TAU / Math.max(n, 1))
   const fit = (r: number) => min + ((((r - min) % RELEASE_RANGE) + RELEASE_RANGE) % RELEASE_RANGE)
@@ -323,7 +320,7 @@ export function* findRelease(
   const tried = new Set<number>()
   for (let iter = 0; iter < 12; iter++) {
     tried.add(release)
-    const res = yield* simulate(n, angle, speed, release)
+    const res = simulate(n, angle, speed, release)
     if (res.index === target) return release
     const err = Math.abs(wrap(aim - res.angle))
     if (err < best.err) best = { release, err }
@@ -333,86 +330,4 @@ export function* findRelease(
     release = next
   }
   return best.release
-}
-
-// ---- 画面で回すルーレット --------------------------------------------------
-
-/**
- * 画面に表示するルーレット。spin() するとすぐ加速を始め、加速〜一定速度で回っている間に
- * 毎フレーム少しずつ探索を進めて、狙ったセクターで止まるタイミングで手を離す。
- */
-export class RouletteSpinner {
-  private _sim: RouletteSim
-  private search: { gen: Generator<void, number>, target: number } | null = null
-  private startAngle = 0 // 今回の回転を始めた角度（探索もここから回す）
-  private startSpeed = 0 // そのときの角速度（手で回した勢いが残っていれば 0 でない）
-  private targeted = false // 今回の回転で止めるセクターを決めたか
-  private readonly searchBudgetMs: number // 探索に使う1フレームあたりの時間
-
-  constructor(n: number, searchBudgetMs = 4) {
-    this._sim = new RouletteSim(n)
-    this.searchBudgetMs = searchBudgetMs
-  }
-
-  /** 描画用。spin() のたびに作り直されるので毎回参照し直すこと */
-  get sim() {
-    return this._sim
-  }
-
-  get spinning() {
-    return this._sim.spinning
-  }
-
-  destroy() {
-    this._sim.destroy()
-    this.search = null
-  }
-
-  /**
-   * target のセクター（0 〜 n-1）で止まるように回す。
-   * target を省略するとすぐに加速だけ始め、あとから setTarget() で決められる。
-   */
-  spin(target?: number) {
-    if (this.spinning) return
-    // 探索と同じ状態から回すため、今の角度でシミュレーションを作り直す
-    const { n, wheel } = this._sim
-    this.startAngle = wheel.angle
-    this.startSpeed = Matter.Body.getAngularVelocity(wheel)
-    this._sim.destroy()
-    this._sim = new RouletteSim(n, this.startAngle)
-    this._sim.spin(Infinity, this.startSpeed) // 手を離すタイミングは探索が終わってから決める
-    this.search = null
-    this.targeted = false
-    if (target !== undefined) this.setTarget(target)
-  }
-
-  /** 止めるセクターを決めて探索を始める（回転中に1回だけ） */
-  setTarget(target: number) {
-    if (!this.spinning || this.targeted) return
-    this.targeted = true
-    this.search = { gen: findRelease(this._sim.n, this.startAngle, this.startSpeed, target), target }
-  }
-
-  /** 1フレーム進める。止まったフレームで true を返す */
-  frame() {
-    this.stepSearch()
-    return this._sim.frame()
-  }
-
-  // 探索を時間の許す範囲で進め、終わったら手を離すタイミングを決める
-  private stepSearch() {
-    const search = this.search
-    if (!search) return
-    const t0 = performance.now()
-    let r = search.gen.next()
-    while (!r.done && performance.now() - t0 < this.searchBudgetMs) r = search.gen.next()
-    if (!r.done) return
-    if (this._sim.setRelease(r.value)) {
-      this.search = null
-    } else {
-      // 端末が遅くて探索が間に合わなかった：一定速度の区間を延ばして探し直す
-      const min = this._sim.cruiseSubs + 2 * CRUISE_SUBS_PER_SEC
-      search.gen = findRelease(this._sim.n, this.startAngle, this.startSpeed, search.target, min)
-    }
-  }
 }

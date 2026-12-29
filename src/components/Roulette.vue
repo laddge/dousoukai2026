@@ -4,14 +4,15 @@ import type Matter from 'matter-js'
 import confetti from 'canvas-confetti'
 import { zaseki } from '../zaseki'
 import {
-  CX, CY, FLAP_HEAD_R, FLAP_LEN, FLAP_TANGENT, H, PEG_R, PIVOT, R, RouletteSpinner, W, wrap,
+  CX, CY, FLAP_HEAD_R, FLAP_LEN, FLAP_TANGENT, H, PEG_R, PIVOT, R, W, wrap,
 } from '../utils/rouletteSim'
+import { RouletteSpinner } from '../utils/rouletteSpinner'
 
 const props = withDefaults(defineProps<{
   items?: string[],
   offset: number,
 }>(), {
-  items: () => [...zaseki.seats.keys()].map((i) => String(i + 1)),
+  items: () => [...zaseki.seats.keys()].slice(0, -1).map((i) => String(i + 1)),
 })
 
 const emit = defineEmits<{
@@ -45,9 +46,9 @@ async function takeTarget() {
     return 0
   }
   if (value !== 0) clearTarget() // 回すのは待たせない
-  if (!Number.isInteger(value)) return 0
+  if (!Number.isInteger(value) || value === 0) return 0
   const seatsLength = zaseki.seats.length
-  return ((seatsLength - props.offset % seatsLength + value) % seatsLength) || seatsLength
+  return (seatsLength - props.offset % seatsLength + value) % seatsLength
 }
 
 async function clearTarget() {
