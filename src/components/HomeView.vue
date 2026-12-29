@@ -50,7 +50,7 @@ onBeforeUnmount(stopAdding)
       <div class="w-full lg:flex-1 min-w-0 max-w-2xl mx-auto shadow-xl">
         <SeatMap :offset="offset" />
       </div>
-      <Roulette class="lg:flex-1" @result="addResult" />
+      <Roulette :offset="offset" class="lg:flex-1" @result="addResult" />
     </div>
   </main>
 </template>

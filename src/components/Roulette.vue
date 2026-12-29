@@ -8,7 +8,8 @@ import {
 } from '../utils/rouletteSim'
 
 const props = withDefaults(defineProps<{
-  items?: string[]
+  items?: string[],
+  offset: number,
 }>(), {
   items: () => [...zaseki.seats.keys()].map((i) => String(i + 1)),
 })
@@ -44,7 +45,9 @@ async function takeTarget() {
     return 0
   }
   if (value !== 0) clearTarget() // 回すのは待たせない
-  return Number.isInteger(value) ? value : 0
+  if (!Number.isInteger(value)) return 0
+  const seatsLength = zaseki.seats.length
+  return ((seatsLength - props.offset + value) % seatsLength) || seatsLength
 }
 
 async function clearTarget() {
