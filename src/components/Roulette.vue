@@ -47,7 +47,7 @@ async function takeTarget() {
   if (value !== 0) clearTarget() // 回すのは待たせない
   if (!Number.isInteger(value)) return 0
   const seatsLength = zaseki.seats.length
-  return ((seatsLength - props.offset + value) % seatsLength) || seatsLength
+  return ((seatsLength - props.offset % seatsLength + value) % seatsLength) || seatsLength
 }
 
 async function clearTarget() {
